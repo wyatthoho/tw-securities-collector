@@ -14,6 +14,9 @@ load_dotenv()
 POSTGRES_URL = os.environ.get("POSTGRES_URL")
 TIMEZONE = zoneinfo.ZoneInfo("Asia/Taipei")
 TODAY = datetime.datetime.now(tz=TIMEZONE).date()
+# Re-fetch recent days so events missed by a failed run are picked up later.
+LOOKBACK_DAYS = 30
+START_DATE = TODAY - datetime.timedelta(days=LOOKBACK_DAYS)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -29,9 +32,9 @@ logger = logging.getLogger(__name__)
 
 
 def run_ex_rights(crawler: ExRightsCrawler, postgres: PostgresHandler) -> None:
-    logger.info("Fetching ex-rights events...")
+    logger.info(f"Fetching ex-rights events from {START_DATE} to {TODAY}...")
     try:
-        events = crawler.fetch_ex_rights_events(TODAY)
+        events = crawler.fetch_ex_rights_events(START_DATE, TODAY)
         inserted_count = postgres.upload_ex_rights_events(events)
         logger.info(f"Uploaded {inserted_count} ex-rights events.")
     except FetchExRightsEventsError as e:
@@ -39,9 +42,9 @@ def run_ex_rights(crawler: ExRightsCrawler, postgres: PostgresHandler) -> None:
 
 
 def run_split(crawler: SplitCrawler, postgres: PostgresHandler) -> None:
-    logger.info("Fetching split events...")
+    logger.info(f"Fetching split events from {START_DATE} to {TODAY}...")
     try:
-        events = crawler.fetch_split_events(TODAY)
+        events = crawler.fetch_split_events(START_DATE, TODAY)
         inserted_count = postgres.upload_split_events(events)
         logger.info(f"Uploaded {inserted_count} split events.")
     except FetchSplitEventsError as e:
