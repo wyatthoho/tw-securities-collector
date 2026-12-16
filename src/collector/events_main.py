@@ -46,7 +46,8 @@ def iter_date_ranges(
         chunk_start = chunk_end + datetime.timedelta(days=1)
 
 
-def run_ex_rights(crawler: ExRightsCrawler, postgres: PostgresHandler) -> None:
+def run_ex_rights(crawler: ExRightsCrawler, postgres: PostgresHandler) -> bool:
+    """Fetch and store ex-rights events; return False if a fetch failed."""
     # Resume from the latest stored date (inclusive); an empty table means backfill.
     start_date = postgres.get_latest_ex_rights_date() or EARLIEST_DATE
     logger.info(f"Fetching ex-rights events from {start_date} to {TODAY}...")
@@ -59,14 +60,16 @@ def run_ex_rights(crawler: ExRightsCrawler, postgres: PostgresHandler) -> None:
         except FetchExRightsEventsError as e:
             # Stop here so the next run resumes from the last stored date without a gap.
             logger.error(f"Failed to fetch ex-rights events.\n\n{e}\n")
-            return
+            return False
         inserted_count = postgres.upload_ex_rights_events(events)
         logger.info(
             f"Uploaded {inserted_count} ex-rights events from {chunk_start} to {chunk_end}."
         )
+    return True
 
 
-def run_split(crawler: SplitCrawler, postgres: PostgresHandler) -> None:
+def run_split(crawler: SplitCrawler, postgres: PostgresHandler) -> bool:
+    """Fetch and store split events; return False if a fetch failed."""
     # Resume from the latest stored date (inclusive); an empty table means backfill.
     start_date = postgres.get_latest_split_date() or EARLIEST_DATE
     logger.info(f"Fetching split events from {start_date} to {TODAY}...")
@@ -79,11 +82,12 @@ def run_split(crawler: SplitCrawler, postgres: PostgresHandler) -> None:
         except FetchSplitEventsError as e:
             # Stop here so the next run resumes from the last stored date without a gap.
             logger.error(f"Failed to fetch split events.\n\n{e}\n")
-            return
+            return False
         inserted_count = postgres.upload_split_events(events)
         logger.info(
             f"Uploaded {inserted_count} split events from {chunk_start} to {chunk_end}."
         )
+    return True
 
 
 def main():
@@ -93,14 +97,18 @@ def main():
     postgres = PostgresHandler(url=POSTGRES_URL)
 
     try:
-        run_ex_rights(ex_rights_crawler, postgres)
-        run_split(split_crawler, postgres)
+        # Run both even if the first fails, so one source's outage doesn't block the other.
+        ex_rights_ok = run_ex_rights(ex_rights_crawler, postgres)
+        split_ok = run_split(split_crawler, postgres)
     except PostgresConnectionError as e:
         logger.error(f"Postgres connection error.\n\n{e}\n")
         postgres.close()
         sys.exit(1)
 
     postgres.close()
+    if not (ex_rights_ok and split_ok):
+        logger.error("Pipeline finished with fetch failures.")
+        sys.exit(1)
     logger.info("Pipeline execution completed successfully.")
 
 
