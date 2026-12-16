@@ -8,6 +8,7 @@ import psycopg2
 import psycopg2.extras
 from psycopg2 import InterfaceError, OperationalError
 
+from collector.capital_reduction_crawler import CapitalReductionEvent
 from collector.ex_rights_crawler import ExRightsEvent
 from collector.security_crawler import DailyBar, Security
 from collector.split_crawler import SplitEvent
@@ -16,6 +17,7 @@ TABLE_SECURITIES = "securities"
 TABLE_DAILY_BARS = "daily_bars"
 TABLE_EX_RIGHTS_EVENTS = "ex_rights_events"
 TABLE_SPLIT_EVENTS = "split_events"
+TABLE_CAPITAL_REDUCTION_EVENTS = "capital_reduction_events"
 MAX_ATTEMPTS = 5
 BACKOFF_SECONDS = 3
 
@@ -196,6 +198,38 @@ class PostgresHandler:
         sql = f"""
             SELECT MAX(event_date)
             FROM {TABLE_SPLIT_EVENTS}
+        """
+        with self.conn.cursor() as cur:
+            cur.execute(sql)
+            row = cur.fetchone()
+        return row[0] if row and row[0] else None
+
+    @with_retry
+    def upload_capital_reduction_events(self, events: list[CapitalReductionEvent]) -> int:
+        if not events:
+            return 0
+
+        columns = ", ".join(CapitalReductionEvent.__annotations__)
+        sql = f"""
+            INSERT INTO {TABLE_CAPITAL_REDUCTION_EVENTS} ({columns})
+            VALUES %s
+            ON CONFLICT (security_code, event_date) DO NOTHING
+            RETURNING security_code
+        """
+        values = [tuple(event[col] for col in event) for event in events]
+
+        with self.conn.cursor() as cur:
+            # fetch=True collects RETURNING rows from every page of 100 rows,
+            # where cur.fetchall() would only see the last page.
+            inserted = psycopg2.extras.execute_values(cur, sql, values, fetch=True)
+
+        return len(inserted)
+
+    @with_retry
+    def get_latest_capital_reduction_date(self) -> datetime.date | None:
+        sql = f"""
+            SELECT MAX(event_date)
+            FROM {TABLE_CAPITAL_REDUCTION_EVENTS}
         """
         with self.conn.cursor() as cur:
             cur.execute(sql)

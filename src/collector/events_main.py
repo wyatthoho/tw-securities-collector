@@ -8,6 +8,10 @@ from collections.abc import Iterator
 
 from dotenv import load_dotenv
 
+from collector.capital_reduction_crawler import (
+    CapitalReductionCrawler,
+    FetchCapitalReductionEventsError,
+)
 from collector.ex_rights_crawler import ExRightsCrawler, FetchExRightsEventsError
 from collector.postgres_handler import PostgresConnectionError, PostgresHandler
 from collector.split_crawler import FetchSplitEventsError, SplitCrawler
@@ -18,7 +22,10 @@ TIMEZONE = zoneinfo.ZoneInfo("Asia/Taipei")
 TODAY = datetime.datetime.now(tz=TIMEZONE).date()
 
 # TWSE rejects ex-rights queries starting before 2003-05-05 (民國92年5月5日).
+# The split sources accept it too and have no events that early.
 EARLIEST_DATE = datetime.date(2003, 5, 5)
+# TWSE rejects capital reduction queries starting before 2011-01-01 (民國100年1月1日).
+EARLIEST_CAPITAL_REDUCTION_DATE = datetime.date(2011, 1, 1)
 # A full-history request takes over a minute, so backfill one year at a time.
 CHUNK_DAYS = 365
 SECONDS_BETWEEN_CHUNKS = 3
@@ -90,23 +97,52 @@ def run_split(crawler: SplitCrawler, postgres: PostgresHandler) -> bool:
     return True
 
 
+def run_capital_reduction(
+    crawler: CapitalReductionCrawler, postgres: PostgresHandler
+) -> bool:
+    """Fetch and store capital reduction events; return False if a fetch failed."""
+    # Resume from the latest stored date (inclusive); an empty table means backfill.
+    start_date = (
+        postgres.get_latest_capital_reduction_date() or EARLIEST_CAPITAL_REDUCTION_DATE
+    )
+    logger.info(f"Fetching capital reduction events from {start_date} to {TODAY}...")
+
+    for idx, (chunk_start, chunk_end) in enumerate(iter_date_ranges(start_date, TODAY)):
+        if idx > 0:
+            time.sleep(SECONDS_BETWEEN_CHUNKS)
+        try:
+            events = crawler.fetch_capital_reduction_events(chunk_start, chunk_end)
+        except FetchCapitalReductionEventsError as e:
+            # Stop here so the next run resumes from the last stored date without a gap.
+            logger.error(f"Failed to fetch capital reduction events.\n\n{e}\n")
+            return False
+        inserted_count = postgres.upload_capital_reduction_events(events)
+        logger.info(
+            f"Uploaded {inserted_count} capital reduction events "
+            f"from {chunk_start} to {chunk_end}."
+        )
+    return True
+
+
 def main():
     logger.info("Initializing events pipeline...")
     ex_rights_crawler = ExRightsCrawler()
     split_crawler = SplitCrawler()
+    capital_reduction_crawler = CapitalReductionCrawler()
     postgres = PostgresHandler(url=POSTGRES_URL)
 
     try:
-        # Run both even if the first fails, so one source's outage doesn't block the other.
+        # Run all even if one fails, so one source's outage doesn't block the others.
         ex_rights_ok = run_ex_rights(ex_rights_crawler, postgres)
         split_ok = run_split(split_crawler, postgres)
+        capital_reduction_ok = run_capital_reduction(capital_reduction_crawler, postgres)
     except PostgresConnectionError as e:
         logger.error(f"Postgres connection error.\n\n{e}\n")
         postgres.close()
         sys.exit(1)
 
     postgres.close()
-    if not (ex_rights_ok and split_ok):
+    if not (ex_rights_ok and split_ok and capital_reduction_ok):
         logger.error("Pipeline finished with fetch failures.")
         sys.exit(1)
     logger.info("Pipeline execution completed successfully.")
