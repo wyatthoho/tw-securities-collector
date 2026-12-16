@@ -132,8 +132,9 @@ class PostgresHandler:
         ]
 
         with self.conn.cursor() as cur:
-            psycopg2.extras.execute_values(cur, sql, values)
-            inserted = cur.fetchall()
+            # fetch=True collects RETURNING rows from every page of 100 rows,
+            # where cur.fetchall() would only see the last page.
+            inserted = psycopg2.extras.execute_values(cur, sql, values, fetch=True)
 
         return len(inserted)
 
@@ -152,8 +153,9 @@ class PostgresHandler:
         values = [tuple(event[col] for col in event) for event in events]
 
         with self.conn.cursor() as cur:
-            psycopg2.extras.execute_values(cur, sql, values)
-            inserted = cur.fetchall()
+            # fetch=True collects RETURNING rows from every page of 100 rows,
+            # where cur.fetchall() would only see the last page.
+            inserted = psycopg2.extras.execute_values(cur, sql, values, fetch=True)
 
         return len(inserted)
 
@@ -183,8 +185,9 @@ class PostgresHandler:
         values = [tuple(event[col] for col in event) for event in events]
 
         with self.conn.cursor() as cur:
-            psycopg2.extras.execute_values(cur, sql, values)
-            inserted = cur.fetchall()
+            # fetch=True collects RETURNING rows from every page of 100 rows,
+            # where cur.fetchall() would only see the last page.
+            inserted = psycopg2.extras.execute_values(cur, sql, values, fetch=True)
 
         return len(inserted)
 
