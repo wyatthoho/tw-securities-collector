@@ -170,6 +170,17 @@ class PostgresHandler:
         return row[0] if row and row[0] else None
 
     @with_retry
+    def get_latest_ex_rights_date(self) -> datetime.date | None:
+        sql = f"""
+            SELECT MAX(event_date)
+            FROM {TABLE_EX_RIGHTS_EVENTS}
+        """
+        with self.conn.cursor() as cur:
+            cur.execute(sql)
+            row = cur.fetchone()
+        return row[0] if row and row[0] else None
+
+    @with_retry
     def upload_split_events(self, events: list[SplitEvent]) -> int:
         if not events:
             return 0
@@ -198,6 +209,17 @@ class PostgresHandler:
         """
         with self.conn.cursor() as cur:
             cur.execute(sql, (security_code,))
+            row = cur.fetchone()
+        return row[0] if row and row[0] else None
+
+    @with_retry
+    def get_latest_split_date(self) -> datetime.date | None:
+        sql = f"""
+            SELECT MAX(event_date)
+            FROM {TABLE_SPLIT_EVENTS}
+        """
+        with self.conn.cursor() as cur:
+            cur.execute(sql)
             row = cur.fetchone()
         return row[0] if row and row[0] else None
 
