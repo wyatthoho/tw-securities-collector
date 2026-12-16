@@ -158,18 +158,6 @@ class PostgresHandler:
         return len(inserted)
 
     @with_retry
-    def get_last_ex_rights_date(self, security_code: str) -> datetime.date | None:
-        sql = f"""
-            SELECT MAX(event_date)
-            FROM {TABLE_EX_RIGHTS_EVENTS}
-            WHERE security_code = %s
-        """
-        with self.conn.cursor() as cur:
-            cur.execute(sql, (security_code,))
-            row = cur.fetchone()
-        return row[0] if row and row[0] else None
-
-    @with_retry
     def get_latest_ex_rights_date(self) -> datetime.date | None:
         sql = f"""
             SELECT MAX(event_date)
@@ -199,18 +187,6 @@ class PostgresHandler:
             inserted = cur.fetchall()
 
         return len(inserted)
-
-    @with_retry
-    def get_last_split_date(self, security_code: str) -> datetime.date | None:
-        sql = f"""
-            SELECT MAX(event_date)
-            FROM {TABLE_SPLIT_EVENTS}
-            WHERE security_code = %s
-        """
-        with self.conn.cursor() as cur:
-            cur.execute(sql, (security_code,))
-            row = cur.fetchone()
-        return row[0] if row and row[0] else None
 
     @with_retry
     def get_latest_split_date(self) -> datetime.date | None:
