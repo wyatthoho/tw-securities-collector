@@ -8,14 +8,18 @@ import psycopg2
 import psycopg2.extras
 from psycopg2 import InterfaceError, OperationalError
 
+from collector.capital_reduction_crawler import CapitalReductionEvent
+from collector.etf_split_crawler import EtfSplitEvent
 from collector.ex_rights_crawler import ExRightsEvent
+from collector.par_value_change_crawler import ParValueChangeEvent
 from collector.security_crawler import DailyBar, Security
-from collector.split_crawler import SplitEvent
 
 TABLE_SECURITIES = "securities"
 TABLE_DAILY_BARS = "daily_bars"
 TABLE_EX_RIGHTS_EVENTS = "ex_rights_events"
-TABLE_SPLIT_EVENTS = "split_events"
+TABLE_ETF_SPLIT_EVENTS = "etf_split_events"
+TABLE_PAR_VALUE_CHANGE_EVENTS = "par_value_change_events"
+TABLE_CAPITAL_REDUCTION_EVENTS = "capital_reduction_events"
 MAX_ATTEMPTS = 5
 BACKOFF_SECONDS = 3
 
@@ -132,8 +136,9 @@ class PostgresHandler:
         ]
 
         with self.conn.cursor() as cur:
-            psycopg2.extras.execute_values(cur, sql, values)
-            inserted = cur.fetchall()
+            # fetch=True collects RETURNING rows from every page of 100 rows,
+            # where cur.fetchall() would only see the last page.
+            inserted = psycopg2.extras.execute_values(cur, sql, values, fetch=True)
 
         return len(inserted)
 
@@ -152,31 +157,31 @@ class PostgresHandler:
         values = [tuple(event[col] for col in event) for event in events]
 
         with self.conn.cursor() as cur:
-            psycopg2.extras.execute_values(cur, sql, values)
-            inserted = cur.fetchall()
+            # fetch=True collects RETURNING rows from every page of 100 rows,
+            # where cur.fetchall() would only see the last page.
+            inserted = psycopg2.extras.execute_values(cur, sql, values, fetch=True)
 
         return len(inserted)
 
     @with_retry
-    def get_last_ex_rights_date(self, security_code: str) -> datetime.date | None:
+    def get_latest_ex_rights_date(self) -> datetime.date | None:
         sql = f"""
             SELECT MAX(event_date)
             FROM {TABLE_EX_RIGHTS_EVENTS}
-            WHERE security_code = %s
         """
         with self.conn.cursor() as cur:
-            cur.execute(sql, (security_code,))
+            cur.execute(sql)
             row = cur.fetchone()
         return row[0] if row and row[0] else None
 
     @with_retry
-    def upload_split_events(self, events: list[SplitEvent]) -> int:
+    def upload_etf_split_events(self, events: list[EtfSplitEvent]) -> int:
         if not events:
             return 0
 
-        columns = ", ".join(SplitEvent.__annotations__)
+        columns = ", ".join(EtfSplitEvent.__annotations__)
         sql = f"""
-            INSERT INTO {TABLE_SPLIT_EVENTS} ({columns})
+            INSERT INTO {TABLE_ETF_SPLIT_EVENTS} ({columns})
             VALUES %s
             ON CONFLICT (security_code, event_date) DO NOTHING
             RETURNING security_code
@@ -184,20 +189,84 @@ class PostgresHandler:
         values = [tuple(event[col] for col in event) for event in events]
 
         with self.conn.cursor() as cur:
-            psycopg2.extras.execute_values(cur, sql, values)
-            inserted = cur.fetchall()
+            # fetch=True collects RETURNING rows from every page of 100 rows,
+            # where cur.fetchall() would only see the last page.
+            inserted = psycopg2.extras.execute_values(cur, sql, values, fetch=True)
 
         return len(inserted)
 
     @with_retry
-    def get_last_split_date(self, security_code: str) -> datetime.date | None:
+    def get_latest_etf_split_date(self) -> datetime.date | None:
         sql = f"""
             SELECT MAX(event_date)
-            FROM {TABLE_SPLIT_EVENTS}
-            WHERE security_code = %s
+            FROM {TABLE_ETF_SPLIT_EVENTS}
         """
         with self.conn.cursor() as cur:
-            cur.execute(sql, (security_code,))
+            cur.execute(sql)
+            row = cur.fetchone()
+        return row[0] if row and row[0] else None
+
+    @with_retry
+    def upload_par_value_change_events(self, events: list[ParValueChangeEvent]) -> int:
+        if not events:
+            return 0
+
+        columns = ", ".join(ParValueChangeEvent.__annotations__)
+        sql = f"""
+            INSERT INTO {TABLE_PAR_VALUE_CHANGE_EVENTS} ({columns})
+            VALUES %s
+            ON CONFLICT (security_code, event_date) DO NOTHING
+            RETURNING security_code
+        """
+        values = [tuple(event[col] for col in event) for event in events]
+
+        with self.conn.cursor() as cur:
+            # fetch=True collects RETURNING rows from every page of 100 rows,
+            # where cur.fetchall() would only see the last page.
+            inserted = psycopg2.extras.execute_values(cur, sql, values, fetch=True)
+
+        return len(inserted)
+
+    @with_retry
+    def get_latest_par_value_change_date(self) -> datetime.date | None:
+        sql = f"""
+            SELECT MAX(event_date)
+            FROM {TABLE_PAR_VALUE_CHANGE_EVENTS}
+        """
+        with self.conn.cursor() as cur:
+            cur.execute(sql)
+            row = cur.fetchone()
+        return row[0] if row and row[0] else None
+
+    @with_retry
+    def upload_capital_reduction_events(self, events: list[CapitalReductionEvent]) -> int:
+        if not events:
+            return 0
+
+        columns = ", ".join(CapitalReductionEvent.__annotations__)
+        sql = f"""
+            INSERT INTO {TABLE_CAPITAL_REDUCTION_EVENTS} ({columns})
+            VALUES %s
+            ON CONFLICT (security_code, event_date) DO NOTHING
+            RETURNING security_code
+        """
+        values = [tuple(event[col] for col in event) for event in events]
+
+        with self.conn.cursor() as cur:
+            # fetch=True collects RETURNING rows from every page of 100 rows,
+            # where cur.fetchall() would only see the last page.
+            inserted = psycopg2.extras.execute_values(cur, sql, values, fetch=True)
+
+        return len(inserted)
+
+    @with_retry
+    def get_latest_capital_reduction_date(self) -> datetime.date | None:
+        sql = f"""
+            SELECT MAX(event_date)
+            FROM {TABLE_CAPITAL_REDUCTION_EVENTS}
+        """
+        with self.conn.cursor() as cur:
+            cur.execute(sql)
             row = cur.fetchone()
         return row[0] if row and row[0] else None
 
