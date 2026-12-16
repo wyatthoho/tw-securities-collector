@@ -1,6 +1,6 @@
 # TW Securities Collector
 
-Crawls TWSE-listed securities, their daily trading bars, and corporate action events (ex-rights/ex-dividend, stock splits, capital reductions) into PostgreSQL.
+Crawls TWSE-listed securities, their daily trading bars, and corporate action events (ex-rights/ex-dividend, ETF splits, par value changes, capital reductions) into PostgreSQL.
 
 ## Data Sources
 
@@ -11,8 +11,8 @@ All data comes from the Taiwan Stock Exchange (TWSE). Each collector calls the e
 | Securities | `securities` | 產品與服務 > 證券編碼 > 證券編碼查詢 > 證券編碼 單筆/多筆查詢 | `https://isin.twse.com.tw/isin/single_main.jsp?` |
 | Daily bars | `daily_bars` | 交易資訊 > 盤後資訊 > 個股日成交資訊 | `https://www.twse.com.tw/exchangeReport/STOCK_DAY` |
 | Ex-rights/ex-dividend | `ex_rights_events` | 市場公告 > 除權除息 > 計算結果表 | `https://www.twse.com.tw/rwd/zh/exRight/TWT49U` |
-| ETF splits/reverse splits | `split_events` | 市場公告 > ETF分割(反分割) > ETF分割(反分割)恢復買賣參考價格 | `https://www.twse.com.tw/rwd/zh/split/TWTCAU` |
-| Par value changes | `split_events` | 市場公告 > 變更股票面額 > 變更股票面額恢復買賣參考價格 | `https://www.twse.com.tw/rwd/zh/change/TWTB8U` |
+| ETF splits/reverse splits | `etf_split_events` | 市場公告 > ETF分割(反分割) > ETF分割(反分割)恢復買賣參考價格 | `https://www.twse.com.tw/rwd/zh/split/TWTCAU` |
+| Par value changes | `par_value_change_events` | 市場公告 > 變更股票面額 > 變更股票面額恢復買賣參考價格 | `https://www.twse.com.tw/rwd/zh/change/TWTB8U` |
 | Capital reductions | `capital_reduction_events` | 市場公告 > 普通股減資 > 股票減資恢復買賣參考價格 | `https://www.twse.com.tw/rwd/zh/reducation/TWTAUU` |
 
 - **Daily bars:** the page itself now calls `/rwd/zh/afterTrading/STOCK_DAY`. The older `/exchangeReport/STOCK_DAY` used here returned identical data when checked in December 2026. TWSE provides this data from 2010-01-04 onward.
@@ -84,8 +84,17 @@ CREATE TABLE ex_rights_events (
     PRIMARY KEY (security_code, event_date)
 );
 
--- ETF splits/reverse splits (分割/反分割) and stock par value changes (變更面額).
-CREATE TABLE split_events (
+-- ETF splits/reverse splits (分割/反分割).
+CREATE TABLE etf_split_events (
+    security_code       text NOT NULL,
+    event_date          date NOT NULL,
+    prior_closing_price numeric NOT NULL,
+    reference_price     numeric NOT NULL,
+    PRIMARY KEY (security_code, event_date)
+);
+
+-- Stock par value changes (變更面額), the way stocks split in Taiwan.
+CREATE TABLE par_value_change_events (
     security_code       text NOT NULL,
     event_date          date NOT NULL,
     prior_closing_price numeric NOT NULL,
@@ -110,7 +119,7 @@ The event tables have no foreign key to `securities`, because TWSE also reports 
 
 ```bash
 trading-collector    # securities + daily trading bars
-events-collector     # corporate action events: ex-rights/ex-dividend + splits + capital reductions
+events-collector     # corporate action events: ex-rights/ex-dividend, ETF splits, par value changes, capital reductions
 ```
 
 ## GitHub Actions
