@@ -55,8 +55,15 @@ def main():
     securities = crawler.fetch_securities()
     postgres.upload_securities(securities)
 
-    # Fetch and upload daily bars
-    securities = postgres.fetch_securities()
+    # Fetch and upload daily bars, only for securities TWSE still lists.
+    # Securities that have left the TWSE list stay in the database, but they
+    # would otherwise be walked month by month up to today on every run.
+    listed_codes = {security["security_code"] for security in securities}
+    securities = [
+        security
+        for security in postgres.fetch_securities()
+        if security["security_code"] in listed_codes
+    ]
     securities_count = len(securities)
     for idx, security in enumerate(securities, 1):
         security_code = security["security_code"]
@@ -76,17 +83,17 @@ def main():
 
             try:
                 daily_bars = crawler.fetch_daily_bars(security_code, fetch_date)
-                if not daily_bars:
-                    logger.warning(
-                        f"No data returned for {security_code} in {fetch_date_str}"
+                if daily_bars:
+                    inserted_count = postgres.upload_daily_bars(daily_bars)
+                    logger.info(
+                        f"Uploaded {inserted_count} daily bars for {security_code} in {fetch_date_str}."
                     )
-                    success = True
-                    break
-
-                inserted_count = postgres.upload_daily_bars(daily_bars)
-                logger.info(
-                    f"Uploaded {inserted_count} daily bars for {security_code} in {fetch_date_str}."
-                )
+                else:
+                    # A month with no trades (e.g. a trading suspension) is not the
+                    # end of the series: keep going so later months still get fetched.
+                    logger.warning(
+                        f"No data returned for {security_code} in {fetch_date_str}, moving on to the next month."
+                    )
 
                 success = True
             except FetchDailyBarsError as e:
