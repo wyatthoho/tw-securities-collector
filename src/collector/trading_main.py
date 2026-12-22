@@ -8,7 +8,12 @@ import zoneinfo
 
 from dotenv import load_dotenv
 
-from collector.postgres_handler import PostgresConnectionError, PostgresHandler
+from collector.delisted_crawler import DelistedCrawler, FetchDelistedError
+from collector.postgres_handler import (
+    CrawlPlanRow,
+    PostgresConnectionError,
+    PostgresHandler,
+)
 from collector.security_crawler import FetchDailyBarsError, SecurityCrawler
 
 load_dotenv()
@@ -39,6 +44,10 @@ def next_month(_date: datetime.date) -> datetime.date:
     return datetime.date(_date.year + 1, 1, 1)
 
 
+def month_end(_date: datetime.date) -> datetime.date:
+    return next_month(_date) - datetime.timedelta(days=1)
+
+
 def throttle(elapsed: float) -> None:
     cycle_seconds = random.randint(MIN_CYCLE_SECONDS, MAX_CYCLE_SECONDS)
     remaining = cycle_seconds - elapsed
@@ -46,40 +55,77 @@ def throttle(elapsed: float) -> None:
         time.sleep(remaining)
 
 
+def plan_months(
+    row: CrawlPlanRow, listed_codes: set[str], today: datetime.date
+) -> tuple[datetime.date, datetime.date] | None:
+    """Return the first month and the end date to fetch, or None to skip.
+
+    - A delisted security is done once fetched_through reaches its delisting date.
+    - A security that is neither on TWSE's current list nor on the delisted
+      list (e.g. a delisted ETF) is skipped, or it would be fetched forever.
+    - The start is the later of fetched_through and the last saved bar, so
+      bars written by an older collector version aren't fetched again. With
+      neither, it is the listing date, and never before TWSE's first date.
+      The start month is always fetched again, so a run made before the
+      close on a month's last day doesn't lose that day.
+    - The end is the delisting date, or today.
+    """
+    security_code = row["security_code"]
+    delisting_date = row["delisting_date"]
+    fetched_through = row["fetched_through"]
+
+    if delisting_date is not None:
+        if fetched_through is not None and fetched_through >= delisting_date:
+            return None
+    elif security_code not in listed_codes:
+        logger.warning(
+            f"Skipping {security_code}: not on TWSE's listed or delisted list."
+        )
+        return None
+
+    progress = [d for d in (fetched_through, row["last_trade_date"]) if d is not None]
+    start = max(progress) if progress else (row["listing_date"] or TRACEABLE_DATE)
+    start = max(start, TRACEABLE_DATE)
+    end = min(delisting_date or today, today)
+
+    if start > end:
+        return None
+    return start.replace(day=1), end
+
+
 def main():
     logger.info("Initializing trading pipeline...")
     crawler = SecurityCrawler()
+    delisted_crawler = DelistedCrawler()
     postgres = PostgresHandler(url=POSTGRES_URL)
 
-    # Fetch and upload securities
+    # Sync TWSE's listed securities, then its delisted companies.
     securities = crawler.fetch_securities()
     postgres.upload_securities(securities)
-
-    # Fetch and upload daily bars, only for securities TWSE still lists.
-    # Securities that have left the TWSE list stay in the database, but they
-    # would otherwise be walked month by month up to today on every run.
     listed_codes = {security["security_code"] for security in securities}
-    securities = [
-        security
-        for security in postgres.fetch_securities()
-        if security["security_code"] in listed_codes
-    ]
-    securities_count = len(securities)
-    for idx, security in enumerate(securities, 1):
-        security_code = security["security_code"]
-        listing_date = security["listing_date"]
-        record_date = postgres.get_record_date(security_code) or TRACEABLE_DATE
-        fetch_date = max(listing_date, record_date, TRACEABLE_DATE)
 
-        if fetch_date >= TODAY:
-            continue
+    try:
+        delisted = delisted_crawler.fetch_delisted()
+    except FetchDelistedError as e:
+        logger.error(f"Failed to fetch the delisted list.\n\n{e}\n")
+        postgres.close()
+        sys.exit(1)
+    postgres.sync_delisted(delisted)
 
-        logger.info(f"[{idx}/{securities_count}] Processing {security_code}")
+    plan = []
+    for row in postgres.fetch_crawl_plan():
+        months = plan_months(row, listed_codes, TODAY)
+        if months is not None:
+            plan.append((row["security_code"], *months))
 
-        while fetch_date < TODAY:
+    plan_count = len(plan)
+    logger.info(f"{plan_count} securities to fetch.")
+    for idx, (security_code, fetch_date, end_date) in enumerate(plan, 1):
+        logger.info(f"[{idx}/{plan_count}] Processing {security_code}")
+
+        while fetch_date <= end_date:
             fetch_date_str = fetch_date.strftime("%Y-%m")
             t0 = time.time()
-            success = False
 
             try:
                 daily_bars = crawler.fetch_daily_bars(security_code, fetch_date)
@@ -89,31 +135,31 @@ def main():
                         f"Uploaded {inserted_count} daily bars for {security_code} in {fetch_date_str}."
                     )
                 else:
-                    # A month with no trades (e.g. a trading suspension) is not the
-                    # end of the series: keep going so later months still get fetched.
+                    # A month with no trades (e.g. a trading suspension, or the
+                    # months before a delisting) is not the end of the series.
                     logger.warning(
                         f"No data returned for {security_code} in {fetch_date_str}, moving on to the next month."
                     )
-
-                success = True
+                postgres.set_fetched_through(
+                    security_code, min(month_end(fetch_date), TODAY)
+                )
             except FetchDailyBarsError as e:
                 logger.error(
                     f"Failed to fetch daily bars for {security_code} in {fetch_date_str}.\n\n{e}\n"
                 )
-                break
+                logger.info("Aborting pipeline...")
+                postgres.close()
+                sys.exit(1)
             except PostgresConnectionError as e:
                 logger.error(
                     f"Postgres connection error while processing {security_code} in {fetch_date_str}.\n\n{e}\n"
                 )
-                break
+                logger.info("Aborting pipeline...")
+                postgres.close()
+                sys.exit(1)
 
             fetch_date = next_month(fetch_date)
             throttle(elapsed=time.time() - t0)
-
-        if not success:
-            logger.info("Aborting pipeline...")
-            postgres.close()
-            sys.exit(1)
 
     postgres.close()
     logger.info("Pipeline execution completed successfully.")

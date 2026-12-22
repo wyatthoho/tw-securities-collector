@@ -3,12 +3,14 @@ import functools
 import logging
 import time
 from collections.abc import Callable
+from typing import TypedDict
 
 import psycopg2
 import psycopg2.extras
 from psycopg2 import InterfaceError, OperationalError
 
 from collector.capital_reduction_crawler import CapitalReductionEvent
+from collector.delisted_crawler import DelistedSecurity
 from collector.etf_split_crawler import EtfSplitEvent
 from collector.ex_rights_crawler import ExRightsEvent
 from collector.par_value_change_crawler import ParValueChangeEvent
@@ -24,6 +26,14 @@ MAX_ATTEMPTS = 5
 BACKOFF_SECONDS = 3
 
 logger = logging.getLogger(__name__)
+
+
+class CrawlPlanRow(TypedDict):
+    security_code: str
+    listing_date: datetime.date | None
+    delisting_date: datetime.date | None
+    fetched_through: datetime.date | None
+    last_trade_date: datetime.date | None
 
 
 class PostgresConnectionError(Exception):
@@ -108,16 +118,104 @@ class PostgresHandler:
             return cur.fetchall()
 
     @with_retry
-    def get_record_date(self, security_code: str) -> datetime.date | None:
+    def sync_delisted(self, delisted: list[DelistedSecurity]) -> None:
+        """Add delisted companies to securities and record their delisting dates.
+
+        Codes not in the table yet get a row with what the delisted list gives:
+        code, name and delisting date. Existing rows only get delisting_date set,
+        and only while it is NULL. A code whose existing listing_date is after
+        its delisting date belongs to a later company that reused the code, so
+        it is skipped.
+        """
+        if not delisted:
+            return
+
+        values = [
+            (security["security_code"], security["security_name"], security["delisting_date"])
+            for security in delisted
+        ]
+        with self.conn.cursor() as cur:
+            reused = psycopg2.extras.execute_values(
+                cur,
+                f"""
+                    SELECT s.security_code
+                    FROM {TABLE_SECURITIES} s
+                    JOIN (VALUES %s) AS d (security_code, security_name, delisting_date)
+                        ON d.security_code = s.security_code
+                    WHERE s.listing_date > d.delisting_date::date
+                """,
+                values,
+                fetch=True,
+            )
+            reused_codes = {row[0] for row in reused}
+            for code in sorted(reused_codes):
+                logger.warning(
+                    f"Skipping delisted code {code}: a later company in securities reuses it."
+                )
+            values = [value for value in values if value[0] not in reused_codes]
+            if not values:
+                return
+
+            inserted = psycopg2.extras.execute_values(
+                cur,
+                f"""
+                    INSERT INTO {TABLE_SECURITIES}
+                        (security_code, security_name, market_type, security_type, delisting_date)
+                    SELECT d.security_code, d.security_name, '上市', '股票', d.delisting_date::date
+                    FROM (VALUES %s) AS d (security_code, security_name, delisting_date)
+                    ON CONFLICT (security_code) DO NOTHING
+                    RETURNING security_code
+                """,
+                values,
+                fetch=True,
+            )
+            psycopg2.extras.execute_values(
+                cur,
+                f"""
+                    UPDATE {TABLE_SECURITIES} s
+                    SET delisting_date = d.delisting_date::date
+                    FROM (VALUES %s) AS d (security_code, security_name, delisting_date)
+                    WHERE s.security_code = d.security_code
+                        AND s.delisting_date IS NULL
+                """,
+                values,
+            )
+
+        logger.info(
+            f"Synchronized {len(values)} delisted securities ({len(inserted)} new)."
+        )
+
+    @with_retry
+    def fetch_crawl_plan(self) -> list[CrawlPlanRow]:
+        """Return what the daily bars loop needs to know about every security."""
         sql = f"""
-            SELECT MAX(trade_date)
-            FROM {TABLE_DAILY_BARS}
+            SELECT
+                s.security_code,
+                s.listing_date,
+                s.delisting_date,
+                s.fetched_through,
+                b.last_trade_date
+            FROM {TABLE_SECURITIES} s
+            LEFT JOIN (
+                SELECT security_code, MAX(trade_date) AS last_trade_date
+                FROM {TABLE_DAILY_BARS}
+                GROUP BY security_code
+            ) b ON b.security_code = s.security_code
+            ORDER BY s.security_code
+        """
+        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(sql)
+            return cur.fetchall()
+
+    @with_retry
+    def set_fetched_through(self, security_code: str, fetched_through: datetime.date) -> None:
+        sql = f"""
+            UPDATE {TABLE_SECURITIES}
+            SET fetched_through = %s
             WHERE security_code = %s
         """
         with self.conn.cursor() as cur:
-            cur.execute(sql, (security_code,))
-            row = cur.fetchone()
-        return row[0] if row and row[0] else None
+            cur.execute(sql, (fetched_through, security_code))
 
     @with_retry
     def upload_daily_bars(self, daily_bars: list[DailyBar]) -> int:
