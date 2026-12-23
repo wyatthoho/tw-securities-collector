@@ -52,6 +52,8 @@ COLUMN_MAPPING_DAILY_BARS = {
     "註記": "note",
 }
 
+REQUEST_TIMEOUT_SECONDS = 30
+
 MAX_ATTEMPTS = 5
 BACKOFF_SECONDS = 360
 
@@ -190,7 +192,11 @@ class SecurityCrawler:
 
     def fetch_securities(self) -> list[Security]:
         logger.info("Fetching securities from TWSE...")
-        response = requests.get(URL_FETCH_SECURITIES, headers=HEADERS_SECURITIES)
+        response = requests.get(
+            URL_FETCH_SECURITIES,
+            headers=HEADERS_SECURITIES,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
         soup = BeautifulSoup(response.text, "html.parser")
 
         table = soup.find("table", class_=TABLE_CLASS)
@@ -211,17 +217,26 @@ class SecurityCrawler:
 
         with requests.Session() as session:
             try:
-                session.get(url=URL_PAGE, headers=HEADERS_DAILY_BARS)
+                session.get(
+                    url=URL_PAGE,
+                    headers=HEADERS_DAILY_BARS,
+                    timeout=REQUEST_TIMEOUT_SECONDS,
+                )
             except Exception as e:
                 raise VisitPageError(f"Initialize session failed: {e}") from e
 
             try:
                 response = session.get(
-                    url=URL_FETCH_DAILY_BARS, params=payload, headers=HEADERS_DAILY_BARS
+                    url=URL_FETCH_DAILY_BARS,
+                    params=payload,
+                    headers=HEADERS_DAILY_BARS,
+                    timeout=REQUEST_TIMEOUT_SECONDS,
                 )
                 response.raise_for_status()
-            except requests.exceptions.HTTPError as e:
-                raise TWSEHTTPError(f"HTTPError: {e}") from e
+            except requests.exceptions.RequestException as e:
+                # Covers HTTP errors, connection resets and timeouts, so all
+                # of them go through the retry in with_retry.
+                raise TWSEHTTPError(f"{type(e).__name__}: {e}") from e
         return response
 
     @staticmethod
