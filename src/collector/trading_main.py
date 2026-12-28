@@ -14,7 +14,11 @@ from collector.postgres_handler import (
     PostgresConnectionError,
     PostgresHandler,
 )
-from collector.security_crawler import FetchDailyBarsError, SecurityCrawler
+from collector.security_crawler import (
+    FetchDailyBarsError,
+    FetchSecuritiesError,
+    SecurityCrawler,
+)
 
 load_dotenv()
 POSTGRES_URL = os.environ.get("POSTGRES_URL")
@@ -100,7 +104,12 @@ def main():
     postgres = PostgresHandler(url=POSTGRES_URL)
 
     # Sync TWSE's listed securities, then its delisted companies.
-    securities = crawler.fetch_securities()
+    try:
+        securities = crawler.fetch_securities()
+    except FetchSecuritiesError as e:
+        logger.error(f"Failed to fetch the securities list.\n\n{e}\n")
+        postgres.close()
+        sys.exit(1)
     postgres.upload_securities(securities)
     listed_codes = {security["security_code"] for security in securities}
 

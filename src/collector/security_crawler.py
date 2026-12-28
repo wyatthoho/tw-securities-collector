@@ -60,31 +60,41 @@ BACKOFF_SECONDS = 360
 logger = logging.getLogger(__name__)
 
 
-def with_retry[T](func: Callable[..., T]) -> Callable[..., T]:
-    @functools.wraps(func)
-    def wrapper(self: "SecurityCrawler", *args, **kwargs) -> T:
-        last_error: Exception | None = None
+def with_retry[T](
+    target: str, final_error: type[Exception]
+) -> Callable[[Callable[..., T]], Callable[..., T]]:
+    """Retry a fetch method, and raise final_error once every attempt has failed.
 
-        for attempt in range(1, MAX_ATTEMPTS + 1):
-            try:
-                return func(self, *args, **kwargs)
-            except ResponseError as e:
-                last_error = e
-                logger.warning(f"Got invalid daily response: {e}")
-            except (TWSEHTTPError, VisitPageError) as e:
-                last_error = e
-                logger.warning(f"Send daily request failed: {e}")
+    target names what is being fetched, for the log messages.
+    """
 
-            if attempt == MAX_ATTEMPTS:
-                break
+    def decorator(func: Callable[..., T]) -> Callable[..., T]:
+        @functools.wraps(func)
+        def wrapper(self: "SecurityCrawler", *args, **kwargs) -> T:
+            last_error: Exception | None = None
 
-            logger.info(f"Sleeping for {BACKOFF_SECONDS} seconds...")
-            time.sleep(BACKOFF_SECONDS)
-            logger.info(f"Retrying (attempt {attempt}/{MAX_ATTEMPTS})...")
+            for attempt in range(1, MAX_ATTEMPTS + 1):
+                try:
+                    return func(self, *args, **kwargs)
+                except ResponseError as e:
+                    last_error = e
+                    logger.warning(f"Got invalid {target} response: {e}")
+                except (TWSEHTTPError, VisitPageError) as e:
+                    last_error = e
+                    logger.warning(f"Send {target} request failed: {e}")
 
-        raise FetchDailyBarsError(f"{last_error}") from last_error
+                if attempt == MAX_ATTEMPTS:
+                    break
 
-    return wrapper
+                logger.info(f"Sleeping for {BACKOFF_SECONDS} seconds...")
+                time.sleep(BACKOFF_SECONDS)
+                logger.info(f"Retrying (attempt {attempt}/{MAX_ATTEMPTS})...")
+
+            raise final_error(f"{last_error}") from last_error
+
+        return wrapper
+
+    return decorator
 
 
 class VisitPageError(Exception):
@@ -97,6 +107,10 @@ class TWSEHTTPError(Exception):
 
 class ResponseError(Exception):
     """Raised when the response content fails schema/data validation."""
+
+
+class FetchSecuritiesError(Exception):
+    """Raised when fetching the securities list fails after exhausting all retry attempts."""
 
 
 class FetchDailyBarsError(Exception):
@@ -190,17 +204,28 @@ class SecurityCrawler:
                 securities.append(security)
         return securities
 
+    @staticmethod
+    def _send_securities_request() -> requests.Response:
+        try:
+            response = requests.get(
+                URL_FETCH_SECURITIES,
+                headers=HEADERS_SECURITIES,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+        except requests.exceptions.RequestException as e:
+            raise TWSEHTTPError(f"{type(e).__name__}: {e}") from e
+        return response
+
+    @with_retry(target="securities", final_error=FetchSecuritiesError)
     def fetch_securities(self) -> list[Security]:
         logger.info("Fetching securities from TWSE...")
-        response = requests.get(
-            URL_FETCH_SECURITIES,
-            headers=HEADERS_SECURITIES,
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
+        response = self._send_securities_request()
         soup = BeautifulSoup(response.text, "html.parser")
 
         table = soup.find("table", class_=TABLE_CLASS)
+        if table is None:
+            raise ResponseError("No securities table in the page.")
         first_row = table.find("tr")
         columns_twse = first_row.text.split("\n")
         other_rows = first_row.find_next_siblings("tr")
@@ -341,7 +366,7 @@ class SecurityCrawler:
             daily_bars.append(daily_bar)
         return daily_bars
 
-    @with_retry
+    @with_retry(target="daily", final_error=FetchDailyBarsError)
     def fetch_daily_bars(
         self, security_code: str, date_tgt: datetime.date
     ) -> list[DailyBar]:
