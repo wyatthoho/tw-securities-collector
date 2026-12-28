@@ -197,6 +197,7 @@ class SecurityCrawler:
             headers=HEADERS_SECURITIES,
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
+        response.raise_for_status()
         soup = BeautifulSoup(response.text, "html.parser")
 
         table = soup.find("table", class_=TABLE_CLASS)
@@ -217,11 +218,12 @@ class SecurityCrawler:
 
         with requests.Session() as session:
             try:
-                session.get(
+                page = session.get(
                     url=URL_PAGE,
                     headers=HEADERS_DAILY_BARS,
                     timeout=REQUEST_TIMEOUT_SECONDS,
                 )
+                page.raise_for_status()
             except Exception as e:
                 raise VisitPageError(f"Initialize session failed: {e}") from e
 
