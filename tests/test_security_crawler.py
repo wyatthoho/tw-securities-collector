@@ -56,3 +56,16 @@ class SecurityCrawlerTests(unittest.TestCase):
         self.assertIsInstance(error.exception.__cause__, crawler.VisitPageError)
         self.assertEqual(get.call_count, crawler.MAX_ATTEMPTS)
         self.assertEqual(sleep.call_count, crawler.MAX_ATTEMPTS - 1)
+
+    @patch.object(crawler.time, "sleep")
+    @patch.object(requests.Session, "get")
+    def test_daily_bars_html_404_is_an_http_error_before_json_parsing(self, get, sleep):
+        missing = response(crawler.URL_FETCH_DAILY_BARS, 404, "<html>Not Found</html>")
+        get.side_effect = [response(crawler.URL_PAGE, 200), missing] * crawler.MAX_ATTEMPTS
+        with patch.object(missing, "json") as decode:
+            with self.assertRaises(crawler.FetchDailyBarsError) as error:
+                self.client.fetch_daily_bars("1213", self.date)
+            decode.assert_not_called()
+        self.assertIsInstance(error.exception.__cause__, crawler.TWSEHTTPError)
+        self.assertIn("404", str(error.exception))
+        self.assertEqual(sleep.call_count, crawler.MAX_ATTEMPTS - 1)
